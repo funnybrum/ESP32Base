@@ -1,12 +1,11 @@
 #pragma once
 
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-
 #include <HTTPClient.h>
+#include <WiFiClient.h>
 
 #include "Logger.h"
 #include "WiFiManager.h"
-#include "HttpServerBase.h"
+#include "WebServerBase.h"
 
 const char INFLUXDB_CONFIG_PAGE[] PROGMEM = R"=====(
 <fieldset style='display: inline-block; width: 300px'>
@@ -44,37 +43,26 @@ struct InfluxDBCollectorSettings {
     uint16_t collectInterval;
 };
 
-/**
- * Support integration with an InfluxDB. Configurable collection interval, custom implementation
- * that dictates when data collection can start, custom code to collect the required data points.
- * 
- * Configurations can be performed through a browser. Settings include time between collecting
- * data points, time between data push attempts, address of the InfluxDB server.
- * 
- * This is implementation with in-memory buffer. Data is collected in memory and pushed with
- * timestamp for the moment when it was collected.
- * 
- * Check https://github.com/funnybrum/ESP32Blank for example implementation.
-*/
-class InfluxDBCollectorBase {
+class InfluxDBCollector {
     public:
         // Check if data is ready to be collected.
         virtual bool shouldCollect() = 0;
-
         // Collect the data.
         virtual void collectData() = 0;
 
-        // Will be called on each push. Can be used for tracking when a push has been performed.
-        virtual void onPush() = 0;
+        // Will be called after each push.
+        virtual void afterPush() = 0;
 
-        // Allow custom logic to force the push. If the call to shouldPush returns true data will
-        // be pushed ASAP, ignoring the default push interval in the settings.
+        // Will be called before each push.
+        virtual void beforePush() = 0;
+
+        // If result is true data will be pushed on the current loop cycle.
         virtual bool shouldPush() = 0;
 
-        InfluxDBCollectorBase(Logger* _logger,
-                              WiFiManager* _wifi,
-                              InfluxDBCollectorSettings* settings,
-                              NetworkSettings* networkSettings) {
+        InfluxDBCollector(Logger* _logger,
+                          WiFiManager* _wifi,
+                          InfluxDBCollectorSettings* settings,
+                          NetworkSettings* networkSettings) {
             this->_logger = _logger;
             this->_wifi = _wifi;
             this->_settings = settings;
@@ -109,9 +97,8 @@ class InfluxDBCollectorBase {
             }
 
             // TODO: delay further push attempts with 1 minute. Currently if there is an issue with
-            // the InfluxDB server the InfluxDBCollector will keep a constant loop of disconnet,
-            // connect, http call events untill the data is pushed. The impact - failrue to push
-            // the data can bring down the remaining functionality.
+            // the InfluxDB the microcontroller keeps a constant loop of disconnet, connect, httpp
+            // call untill the data is pushed.
             if (millis() - lastDataPush > _settings->pushInterval * 1000 ||
                 telemetryDataSize >= 0.80f * TELEMETRY_BUFFER_SIZE ||
                 shouldPush()) {
@@ -145,7 +132,7 @@ class InfluxDBCollectorBase {
             char format[32];
             int metricSize = 0;
             if (remoteTimestamp > 0) {
-                sprintf(format, "%%s,src=%%s value=%%.%df %%ld\n", precision);
+                sprintf(format, "%%s,src=%%s value=%%.%df %%lu\n", precision);
                 metricSize = snprintf(
                     telemetryData + telemetryDataSize,
                     TELEMETRY_BUFFER_SIZE - telemetryDataSize,
@@ -167,7 +154,7 @@ class InfluxDBCollectorBase {
                     value);
             }
 
-            if (telemetryDataSize + metricSize > TELEMETRY_BUFFER_SIZE) {
+            if (metricSize < 0 || telemetryDataSize + metricSize >= TELEMETRY_BUFFER_SIZE) {
                 // In that case - we don't have the whole metric line in the buffer.
                 telemetryData[telemetryDataSize] = '\0';
                 _logger->log("Telemetry buffer overflow!");
@@ -214,7 +201,7 @@ class InfluxDBCollectorBase {
                 _settings->pushInterval);
         }
 
-        void parse_config_params(HttpServerBase* webServer) {
+        void parse_config_params(WebServerBase* webServer) {
             webServer->process_setting("ifx_enabled", _settings->enable);
             webServer->process_setting("ifx_address", _settings->address, sizeof(_settings->address));
             webServer->process_setting("ifx_db", _settings->database, sizeof(_settings->database));
@@ -222,7 +209,6 @@ class InfluxDBCollectorBase {
             webServer->process_setting("ifx_push", _settings->pushInterval);
         }
 
-    private:
         // Sync the local timestamp based on the date/time response from the InfluxDB server. This
         // is needed in order to append the proper timestamps to the metrics beeing generated.
         void syncTime(const char* dateTime) {
@@ -231,9 +217,6 @@ class InfluxDBCollectorBase {
                 _logger->log("Failed to parse the InfluxDB date/time: %s", dateTime);
                 return;
             }
-            // Get the millis when the remote date was received.
-            remoteTimestampMillis = millis();
-
             // Calculate the timestamp from a date/time string as "Sat, 08 Dec 2018 07:38:17 GMT". Based on
             // the "Seconds Since the Epoch" formula as defined by POSIX:2008 section 4.15. The following
             // are the required parameters:
@@ -253,9 +236,14 @@ class InfluxDBCollectorBase {
                 "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
             };
             int16_t month = 1;
-            while (strncmp(dateTime + 8, months[month-1], 3) != 0 && month < 13) {
+            while (month < 13 && strncmp(dateTime + 8, months[month-1], 3) != 0) {
                 month++;
             }
+            if (month == 13) {
+                _logger->log("Failed to parse the InfluxDB date/time: %s", dateTime);
+                return;
+            }
+            remoteTimestampMillis = millis();
 
             // Determine if the year is leap or not.
             bool isLeapYear = false;
@@ -281,7 +269,7 @@ class InfluxDBCollectorBase {
                 tm_sec + tm_min*60 +
                 tm_hour*3600 +
                 tm_yday*86400 +
-                (tm_year-70)*31536000 +
+                (tm_year-70)*31536000UL +
                 ((tm_year-69)/4)*86400 -
                 ((tm_year-1)/100)*86400 +
                 ((tm_year+299)/400)*86400;
@@ -301,7 +289,9 @@ class InfluxDBCollectorBase {
             String url = "";
             url += _settings->address;
             url += "/ping";
-            http->begin(url);
+            if (!http->begin(this->_wifiClient, url)) {
+                return;
+            }
             int httpCode = http->GET();
             if (httpCode == 204) {
                 syncTime(http->header("date").c_str());
@@ -310,19 +300,27 @@ class InfluxDBCollectorBase {
         }
 
         bool push() {
+            beforePush();
+            if (telemetryDataSize == 0) {
+                return true;
+            }
+
             String url = "";
             url += _settings->address;
             url += "/write?precision=s&db=";
             url += _settings->database;
 
-            http->begin(url);
-            int statusCode = http->POST((uint8_t *)telemetryData, telemetryDataSize-1);  // -1 to remove
-                        
-            bool success = statusCode == 204;                                                                // the last '\n'.
+            int statusCode = HTTPC_ERROR_NOT_CONNECTED;
+            if (http->begin(this->_wifiClient, url)) {
+                // Drop the trailing newline from the request body.
+                statusCode = http->POST((uint8_t *)telemetryData, telemetryDataSize-1);
+            }
+
+            bool success = statusCode == 204;
             if (success) {
                 telemetryDataSize = 0;
                 syncTime(http->header("date").c_str());
-                onPush();
+                afterPush();
             } else {
                 _logger->log("Push failed with HTTP %d", statusCode);
                 if (_wifi != NULL) {
@@ -339,8 +337,8 @@ class InfluxDBCollectorBase {
         unsigned int telemetryDataSize = 0;
         unsigned long lastDataCollect;
         unsigned long lastDataPush;
-        unsigned long remoteTimestamp;
-        unsigned long remoteTimestampMillis;
+        unsigned long remoteTimestamp = 0;
+        unsigned long remoteTimestampMillis = 0;
         bool enabled = false;
         HTTPClient* http = NULL;
 
@@ -348,4 +346,5 @@ class InfluxDBCollectorBase {
         WiFiManager* _wifi = NULL;
         InfluxDBCollectorSettings* _settings = NULL;
         NetworkSettings* _networkSettings = NULL;
+        WiFiClient _wifiClient = WiFiClient();
 };

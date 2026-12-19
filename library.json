@@ -1,0 +1,8 @@
+{
+  "name": "ESP32Base",
+  "frameworks": "arduino",
+  "platforms": "espressif32",
+  "build": {
+    "libCompatMode": "strict"
+  }
+}

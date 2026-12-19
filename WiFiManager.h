@@ -2,7 +2,6 @@
 
 #include <WiFi.h>
 
-
 struct NetworkSettings {
     char hostname[64];
     char ssid[32];
@@ -10,7 +9,7 @@ struct NetworkSettings {
 };
 
 #include "Logger.h"
-#include "HttpServerBase.h"
+#include "WebServerBase.h"
 
 const char NETWORK_CONFIG_PAGE[] PROGMEM = R"=====(
 <fieldset style='display: inline-block; width: 300px'>
@@ -44,9 +43,7 @@ class WiFiManager {
         }
 
         void begin() {
-            // https://github.com/espressif/arduino-esp32/issues/6700
-            // Resolution - before doing any call to WiFi set the hostname.
-            WiFi.hostname(_settings->hostname);
+            WiFi.setHostname(_settings->hostname);
             WiFi.persistent(false);
             WiFi.mode(WIFI_STA);
             _setState(DISCONNECTED);
@@ -73,10 +70,11 @@ class WiFiManager {
 
                         // For setup and debug purposes.
                         WiFi.disconnect();
+                        WiFi.mode(WIFI_AP);
                         WiFi.softAPConfig(
                             IPAddress(192, 168, 0, 1),
                             IPAddress(192, 168, 0, 1),
-                            IPAddress(255, 255, 255, 0)); 
+                            IPAddress(255, 255, 255, 0));
                         WiFi.softAP(_settings->hostname);
                         _setState(AP);
                     }
@@ -100,6 +98,9 @@ class WiFiManager {
             if (_state != DISCONNECTED) {
                 return;
             }
+            // ESP32 applies the hostname when the WiFi interface starts.
+            WiFi.mode(WIFI_OFF);
+            WiFi.setHostname(_settings->hostname);
             WiFi.mode(WIFI_STA);
             _connect();
         }
@@ -128,7 +129,7 @@ class WiFiManager {
                 _settings->ssid);
         }
 
-        void parse_config_params(HttpServerBase* webServer) {
+        void parse_config_params(WebServerBase* webServer) {
             webServer->process_setting("hostname", _settings->hostname, sizeof(_settings->hostname));
             webServer->process_setting("ssid", _settings->ssid, sizeof(_settings->ssid));
             webServer->process_setting("password", _settings->password, sizeof(_settings->password));
@@ -139,12 +140,8 @@ class WiFiManager {
             if (_logger != NULL) {
                 _logger->log("Hostname is %s", _settings->hostname);
             }
-            // https://github.com/espressif/arduino-esp32/issues/6700
-            // To change the host name a restart is likely needed.
-            WiFi.hostname(_settings->hostname);
 
             _setState(CONNECTING);
-
 
             if (strlen(_settings->ssid)==0) {
                 // Skip connecting attempts and directly go to AP mode for enabling configuration

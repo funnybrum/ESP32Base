@@ -3,6 +3,7 @@
 #include "Logger.h"
 #include <EEPROM.h>
 
+// RTC-backed settings are currently unsupported on ESP32.
 template <class T_EEPROM> class SettingsBase {
     public:
         SettingsBase(Logger* logger) {

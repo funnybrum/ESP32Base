@@ -2,14 +2,14 @@
 
 #include <WebServer.h>
 #include <HTTPUpdateServer.h>
-#include <ESPmDNS.h>
 
 #include "Logger.h"
-#include "WiFi.h"
 
-class HttpServerBase {
+struct NetworkSettings;
+
+class WebServerBase {
     public:
-        HttpServerBase(NetworkSettings* networkSettings, Logger* logger) {
+        WebServerBase(NetworkSettings* networkSettings, Logger* logger) {
             this->logger = logger;
             this->networkSettings = networkSettings;
 
@@ -22,8 +22,8 @@ class HttpServerBase {
             }
 
             server = new WebServer(80);
-            server->on("/restart", std::bind(&HttpServerBase::handle_restart, this));
-            server->on("/logs", std::bind(&HttpServerBase::handle_logs, this));
+            server->on("/reboot", std::bind(&WebServerBase::handle_reboot, this));
+            server->on("/logs", std::bind(&WebServerBase::handle_logs, this));
             registerHandlers();
 
             httpUpdater = new HTTPUpdateServer(true);
@@ -96,7 +96,7 @@ class HttpServerBase {
         HTTPUpdateServer *httpUpdater;
         NetworkSettings* networkSettings = NULL;
 
-        void handle_restart() {
+        void handle_reboot() {
             server->send(200, "text/plain", "Restarting...");
             delay(1000);
             ESP.restart();
